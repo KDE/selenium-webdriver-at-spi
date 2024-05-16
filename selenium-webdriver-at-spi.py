@@ -43,7 +43,7 @@ class SeleniumSpecialKeyError(RuntimeError): ...
 EVENTLOOP_TIME = 0.1
 EVENTLOOP_TIME_LONG = 0.5
 sys.stdout = sys.stderr
-sessions = {}  # global dict of open sessions
+sessions: dict[str | None, pyatspi.Accessible]= {} # global dict of open sessions
 
 logger = logging.Logger("selenium-webdriver-at-spi", logging.INFO)
 
@@ -210,6 +210,9 @@ class Session:
         context.setenv('QT_ACCESSIBILITY', '1')
         context.setenv('QT_LINUX_ACCESSIBILITY_ALWAYS_ON', '1')
         context.setenv('KIO_DISABLE_CACHE_CLEANER', '1')  # don't dangle
+        # element positions on wayland, see plasma-integration
+        context.setenv('QT_QPA_PLATFORMTHEME', 'kde')
+        context.setenv('PLASMA_A11Y_EXTENSION', '1')
         if isinstance(desired_environ, dict):
             for key, value in desired_environ.items():
                 context.setenv(key, value)
@@ -773,29 +776,28 @@ def session_actions(session_id):
 
     """
     The following is to support actions that use a specific element
-    as the origin. Instead of passing that origin to the inputsynth,
-    we instead immediately transform from the coordinate system of the
-    element to the viewport one, and then we pass that to the inputsynth.
+    as the origin. We pass that origin to the inputsynth along with
+    the pid of the element's application, and the inputsynth transforms
+    from the coordinate system of the element to the viewport one.
     """
-    try:
-        for parent_action in blob["actions"]:
-            for action in parent_action["actions"]:
-                if not ("origin" in action and isinstance(action["origin"], dict)):
-                    continue
+    for parent_action in blob.get("actions", []):
+        for action in parent_action.get("actions", []):
+            if isinstance(action.get("origin"), dict):
                 element_id = next(iter(action["origin"].values()))
-                action["origin"] = "viewport"
                 element = session.elements[element_id]
-                x, y = element.queryComponent().getPosition(pyatspi.XY_SCREEN)
-                action["x"] += x
-                action["y"] += y
-    except KeyError:
-        pass
+                action["origin"]["pid"] = element.get_process_id()
+                # Fallback for apps without the plasma-integration extension.
+                # This is only correct on X11 or when the window is at 0,0
+                # since wayland clients don't know their global position.
+                extents = element.queryComponent().getExtents(pyatspi.XY_SCREEN)
+                action["origin"]["screen"] = [extents.x, extents.y, extents.width, extents.height]
 
     if 'KWIN_PID' in os.environ:
         with tempfile.NamedTemporaryFile() as file:
             file.write(bytes(json.dumps(blob), "utf-8"))
             file.flush()
-            subprocess.run(["selenium-webdriver-at-spi-inputsynth", file.name])
+            if subprocess.run(["selenium-webdriver-at-spi-inputsynth", file.name]).returncode != 0:
+                return json.dumps({'value': {'error': 'unknown error', 'message': 'inputsynth failed'}}), 500, {'content-type': 'application/json'}
     else:
         raise RuntimeError("actions only work with nested kwin, or with the parent kwin pid passed in to KWIN_PID manually!")
 

@@ -14,5 +14,7 @@ target_link_libraries(selenium-webdriver-at-spi-inputsynth
     Qt::DBus
     Wayland::Client
     PkgConfig::xkbcommon
+    Plasma::KWaylandClient
 )
+
 install(TARGETS selenium-webdriver-at-spi-inputsynth ${KDE_INSTALL_TARGETS_DEFAULT_ARGS})
