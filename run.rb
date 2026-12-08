@@ -51,6 +51,16 @@ def artifact_path(filename)
   File.join(ARTIFACT_OUTPUT_DIR, filename)
 end
 
+def with_ci_requirements_lock(marker)
+  return yield unless ENV['KDECI_BUILD'] == 'TRUE'
+
+  File.open("#{marker}.lock", File::RDWR | File::CREAT | File::NOFOLLOW, 0o600) do |lock|
+    raise 'Failed to lock Selenium dependency installation!' unless lock.flock(File::LOCK_EX)
+
+    yield
+  end
+end
+
 class ATSPIBus
   def initialize(logger:)
     @logger = logger
@@ -295,20 +305,21 @@ logger = Logger.new($stdout)
 logger.info 'Installing dependencies'
 datadir = File.absolute_path("#{__dir__}/../share/selenium-webdriver-at-spi/")
 requirements_installed_marker = "#{Dir.tmpdir}/selenium-requirements-installed"
-if !File.exist?(requirements_installed_marker) && File.exist?("#{datadir}/requirements.txt")
-  raise 'pip3 not found in PATH!' unless system('which', 'pip3')
-  unless system('pip3', 'install', '--disable-pip-version-check', '-r', 'requirements.txt', chdir: datadir,
-                out: artifact_path("appium_artifact_#{File.basename(ARGV[0])}_pip_stdout.log"), err: artifact_path("appium_artifact_#{File.basename(ARGV[0])}_pip_stderr.log"))
-    unless system('pip3', 'install', '--disable-pip-version-check', '--break-system-packages', '-r', 'requirements.txt',
-                  chdir: datadir, out: artifact_path("appium_artifact_#{File.basename(ARGV[0])}_pip-break_stdout.log"))
-      raise 'Failed to run pip3 install!'
-    end
-  end
+if File.exist?("#{datadir}/requirements.txt")
+  with_ci_requirements_lock(requirements_installed_marker) do
+    # Another launcher may have installed the dependencies while we waited.
+    next if File.exist?(requirements_installed_marker)
 
-  if ENV['KDECI_BUILD'] == 'TRUE'
-    File.open(requirements_installed_marker, "w") do |file|
-      # create an empty file so tests in the same CI container can skip the process
+    raise 'pip3 not found in PATH!' unless system('which', 'pip3')
+    unless system('pip3', 'install', '--disable-pip-version-check', '-r', 'requirements.txt', chdir: datadir,
+                  out: artifact_path("appium_artifact_#{File.basename(ARGV[0])}_pip_stdout.log"), err: artifact_path("appium_artifact_#{File.basename(ARGV[0])}_pip_stderr.log"))
+      unless system('pip3', 'install', '--disable-pip-version-check', '--break-system-packages', '-r', 'requirements.txt',
+                    chdir: datadir, out: artifact_path("appium_artifact_#{File.basename(ARGV[0])}_pip-break_stdout.log"))
+        raise 'Failed to run pip3 install!'
+      end
     end
+
+    FileUtils.touch(requirements_installed_marker) if ENV['KDECI_BUILD'] == 'TRUE'
   end
 end
 
